@@ -50,7 +50,12 @@ function Render-Status {
 
     Write-Host ''
     if ($gpu.Ok) {
-        Write-Host ("  本地模型控制台" + (" " * 12) + "显存 {0} / {1} MiB (余 {2})" -f $gpu.Used, $gpu.Total, $gpu.Free) -ForegroundColor Cyan
+        $gpuLine = "  本地模型控制台" + (" " * 12) + ("显存 {0} / {1} MiB (余 {2})" -f $gpu.Used, $gpu.Total, $gpu.Free)
+        # 没有任何模型进程却占着显存：可能是别的程序，也可能是上一轮没退干净
+        if ($gpu.Used -gt 512 -and @(Get-LlamaServerProcess).Count -eq 0) {
+            $gpuLine += "  （无模型进程，显存被其他程序占用）"
+        }
+        Write-Host $gpuLine -ForegroundColor Cyan
     } else {
         Write-Host "  本地模型控制台" -ForegroundColor Cyan
     }
@@ -62,9 +67,10 @@ function Render-Status {
         $stateText = switch ($s.State) { 'running' { '运行中' } 'starting' { '启动中' } default { '已停止' } }
         $pidText = if ($s.Pid) { "pid $($s.Pid)" } else { '—' }
         $vramText = if ($s.State -eq 'running') { "$([math]::Round($s.VramEst/1024,1)) GB*" } else { '—' }
+        $kvText = if ($s.Kv) { $s.Kv } else { 'bf16' }
         Write-Host ("  [{0}] {1,-16} " -f $i, $s.Name) -NoNewline
         Write-Host ("{0} {1,-6} " -f $g.Text, $stateText) -NoNewline -ForegroundColor $g.Color
-        Write-Host ("{0,-12} :{1,-6} {2,-6} {3}" -f $pidText, $s.Port, "$([math]::Round($s.Ctx/1024))K", $vramText) -NoNewline
+        Write-Host ("{0,-12} :{1,-6} {2,-7} {3,-6} {4}" -f $pidText, $s.Port, "$([math]::Round($s.Ctx/1024))K", $kvText, $vramText) -NoNewline
         if ($s.Note) { Write-Host ("  " + $s.Note) -NoNewline -ForegroundColor DarkYellow }
         Write-Host ''
         $i++
@@ -78,7 +84,7 @@ function Render-Status {
     $olCtx = if ($Models.ContainsKey('qwen3')) { "$([math]::Round($Models['qwen3'].Ctx/1024))K" } else { '—' }
     Write-Host ("{0,-12} :{1,-6} {2,-6} {3}" -f '—', $ol.Port, $olCtx, $loadedText)
     Write-Host ''
-    Write-Host '  * 显存为预估峰值' -ForegroundColor DarkGray
+    Write-Host '  * 显存为预估峰值；KV 列是 KV 缓存类型（q8_0 = 减半换上下文）' -ForegroundColor DarkGray
     Write-Host ''
 }
 
@@ -113,6 +119,7 @@ function Start-Menu {
             's' {
                 $r = Stop-LlmModel
                 Write-Host ("  " + $r.Message) -ForegroundColor $(if($r.Ok){'Green'}else{'Red'})
+                if ($r.Warning) { Write-Host ("  " + $r.Warning) -ForegroundColor DarkYellow }
                 Start-Sleep 1
             }
             'o' {
@@ -161,6 +168,7 @@ function Invoke-Start {
         Write-Host $r.Message -ForegroundColor Red
         if ($r.Detail) { $r.Detail -split "`n" | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray } }
     }
+    if ($r.Warning) { Write-Host "  $($r.Warning)" -ForegroundColor DarkYellow }
     Start-Sleep 1
 }
 
@@ -176,12 +184,14 @@ function Invoke-Cli {
             if (-not $Target) { Write-Host '用法: .\llmctl.ps1 start <9b|27b>' -ForegroundColor Red; return 1 }
             $r = Start-LlmModel -Key $Target.ToLower() -CtxOverride $Ctx
             Write-Host $r.Message -ForegroundColor $(if ($r.Ok) { 'Green' } else { 'Red' })
+            if ($r.Warning) { Write-Host "  $($r.Warning)" -ForegroundColor DarkYellow }
             if ($r.Detail) { $r.Detail -split "`n" | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray } }
             return $r.Code
         }
         'stop' {
             $r = Stop-LlmModel
             Write-Host $r.Message -ForegroundColor $(if ($r.Ok) { 'Green' } else { 'Red' })
+            if ($r.Warning) { Write-Host "  $($r.Warning)" -ForegroundColor DarkYellow }
             $code = $r.Code
             if ($All) {
                 $o = Stop-Ollama

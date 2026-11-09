@@ -2,6 +2,7 @@
   "_comment": "示例配置。把本文件改名为 models.json、放在项目根目录（与 llmctl.ps1 同级）即可使用。",
   "_pathNote": "路径写法：以 .\\\\ 开头表示相对项目根目录；也可写绝对路径；%ENV% 形式会展开环境变量。",
   "_note": "本文件是合法 JSON，可直接改名使用；如需注释，请用 _ 开头的字段（加载器会忽略它们）。",
+  "_kvNote": "kvTypeK/kvTypeV = q8_0 把 KV 缓存占用减半，用显存换上下文。9B 靠它吃满原生 262144；27B 靠它从 32K 换到 48K。实测对输出质量与速度无影响。",
 
   "app": ".\\app",
   "logDir": ".\\logs",
@@ -15,16 +16,19 @@
       "file": ".\\models\\Ternary-Bonsai-2-9B-PQ2_0.gguf",
       "alias": "bonsai-2-9b",
       "port": 8080,
-      "ctx": 131072,
-      "maxCtx": 163840,
-      "vram": 6592,
+      "ctx": 262144,
+      "maxCtx": 262144,
+      "vram": 6976,
+      "kvTypeK": "q8_0",
+      "kvTypeV": "q8_0",
       "reasoningEffortAllow": "none,low,medium,xhigh",
       "reasoningEffortFallback": "medium",
       "tiers": [
-        { "ctx": 32768,  "vram": 3424, "use": "日常对话 + 工具调用" },
-        { "ctx": 65536,  "vram": 4480, "use": "长文档摘要" },
-        { "ctx": 131072, "vram": 6592, "use": "大代码库；推荐上限" },
-        { "ctx": 163840, "vram": 7648, "use": "极限档" }
+        { "ctx": 32768,  "vram": 2944, "use": "日常对话 + 工具调用" },
+        { "ctx": 65536,  "vram": 3520, "use": "长文档摘要" },
+        { "ctx": 131072, "vram": 4672, "use": "整本手册" },
+        { "ctx": 196608, "vram": 5824, "use": "大代码库" },
+        { "ctx": 262144, "vram": 6976, "use": "模型原生上限，实测速度不降" }
       ]
     },
     {
@@ -34,16 +38,18 @@
       "file": ".\\models\\Ternary-Bonsai-2-27B-PTQ1_0.gguf",
       "alias": "bonsai-2-27b",
       "port": 8081,
-      "ctx": 32768,
-      "maxCtx": 32768,
-      "vram": 7832,
+      "ctx": 49152,
+      "maxCtx": 65536,
+      "vram": 7494,
+      "kvTypeK": "q8_0",
+      "kvTypeV": "q8_0",
       "reasoningBudget": 6144,
       "reasoningEffortAllow": "none,low,medium,xhigh",
       "reasoningEffortFallback": "medium",
       "tiers": [
-        { "ctx": 8192,  "vram": 6334, "use": "短问答" },
-        { "ctx": 16384, "vram": 6854, "use": "不推荐：DSH 会截断" },
-        { "ctx": 32768, "vram": 7832, "use": "DSH 唯一可用档" }
+        { "ctx": 32768, "vram": 6934, "use": "日常对话" },
+        { "ctx": 49152, "vram": 7494, "use": "推荐上限：实测 39.7 tok/s" },
+        { "ctx": 65536, "vram": 7838, "use": "❌ 别用：能跑但 decode 掉到 13.6 tok/s" }
       ]
     }
   ],
@@ -57,7 +63,9 @@
     "port": "监听端口，只绑 127.0.0.1",
     "ctx": "默认上下文长度",
     "maxCtx": "上下文上限，-Ctx 超过会被截断到这里",
-    "vram": "该档位的显存估算（MiB），仅用于显示",
+    "vram": "该档位的显存估算（MiB），用于启动前预检与界面显示",
+    "kvTypeK": "K 缓存类型，可选 f32/f16/bf16/q8_0/q4_0/q4_1/iq4_nl/q5_0/q5_1。q8_0 = 占用减半。对应 -ctk",
+    "kvTypeV": "V 缓存类型，同上。对应 -ctv",
     "tiers": "可选档位表，GUI 下拉框和 llmctl.ps1 tiers <key> 都读它",
     "reasoningBudget": "思考 token 上限。省略或 -1 = 不限制；0 = 立即结束思考；N>0 = 预算，耗尽时优雅收尾。对应 llama-server 的 --reasoning-budget",
     "reasoningEffortAllow": "档位白名单，逗号分隔。列表外的值交给 reasoningEffortFallback，避免模板抛 HTTP 500。对应 --reasoning-effort-allow",
