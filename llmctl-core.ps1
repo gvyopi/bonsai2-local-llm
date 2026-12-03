@@ -15,7 +15,7 @@ $DefaultConfig = [ordered]@{
     ollamaExe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
     models    = @(
         [ordered]@{ key='9b';   kind='llama';  name='Bonsai 2 9B';  file=(Join-Path $RootDir 'models\Ternary-Bonsai-2-9B-PQ2_0.gguf');  alias='bonsai-2-9b';  port=8080;  ctx=262144; maxCtx=262144; vram=6976; kvTypeK='q8_0'; kvTypeV='q8_0' }
-        [ordered]@{ key='27b';  kind='llama';  name='Bonsai 2 27B'; file=(Join-Path $RootDir 'models\Ternary-Bonsai-2-27B-PTQ1_0.gguf'); alias='bonsai-2-27b'; port=8081;  ctx=49152;  maxCtx=65536;  vram=7494; kvTypeK='q8_0'; kvTypeV='q8_0' }
+        [ordered]@{ key='27b';  kind='llama';  name='Bonsai 2.5 27B'; file=(Join-Path $RootDir 'models\Ternary-Bonsai-2.5-27B-PTQ1_0.gguf'); alias='bonsai-2-27b'; port=8081;  ctx=49152;  maxCtx=65536;  vram=7540; kvTypeK='q8_0'; kvTypeV='q8_0'; minP=0.0 }
         [ordered]@{ key='qwen3';kind='ollama'; name='qwen3:8b-16k';  file='qwen3:8b-16k';                                            alias='';             port=11434; ctx=16384; maxCtx=16384; vram=6112 }
     )
 }
@@ -50,6 +50,8 @@ foreach ($m in $Config.models) {
         # KV 量化（可选）：省显存换上下文，例如 q8_0 把 KV 占用减半
         KvTypeK                 = $m.kvTypeK
         KvTypeV                 = $m.kvTypeV
+        # min_p（可选）：Bonsai 2 推荐 0.05，2.5 的 thinking 模式推荐 0.0
+        MinP                    = if ($null -ne $m.minP) { [double]$m.minP } else { 0.05 }
         Tiers = @($m.tiers)
     }
 }
@@ -276,7 +278,7 @@ function Start-LlmModel {
     # 注意：必须用双引号插值。PowerShell 中 -f 优先级高于 +，'a'+'b' -f x 只会格式化最后一段。
     $argLine = "-m `"$($m.File)`" -ngl 99 -fa on -c $ctx -a $($m.Alias) -np 1 -cram 24576 " +
                "--host 127.0.0.1 --port $($m.Port) --no-webui " +
-               "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.05 --presence-penalty 1.0 --repeat-penalty 1.0"
+               "--temp 1.0 --top-p 0.95 --top-k 20 --min-p $($m.MinP) --presence-penalty 1.0 --repeat-penalty 1.0"
 
     # 思考预算：限制思考 token 数，耗尽时由 llama-server 注入收尾提示，避免整包预算耗在思考里
     if ($m.ReasoningBudget -ge 0) { $argLine += " --reasoning-budget $($m.ReasoningBudget)" }

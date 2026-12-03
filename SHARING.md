@@ -34,16 +34,18 @@
 | 192K | 5,824 MiB | — | 大代码库 |
 | **256K** | 6,976 MiB | **83.9 tok/s** | 模型原生上限，速度不降 |
 
-### Bonsai 2 27B（PTQ1_0，5.54 GB）
+### Bonsai 2.5 27B（PTQ1_0，5.58 GB）
 
-| 上下文 | 峰值显存 | prefill | decode |
-|---|---:|---:|---:|
-| 32K | 6,934 MiB | 755 tok/s | 39.9 tok/s |
-| **48K** | **7,494 MiB** | 755 tok/s | **39.7 tok/s** |
-| 64K | 7,838 MiB | **82.4 tok/s** | **13.6 tok/s** |
+| 上下文 | 峰值显存 | decode | 备注 |
+|---|---:|---:|---|
+| 32K | ~6,980 MiB（推算） | — | |
+| **48K** | **7,540 MiB** | **46.8 tok/s** | 推荐上限 |
+| 64K | ~7,884 MiB | 未测 | 沿用 2 的结论：会掉 CPU，别用 |
 
-> ⚠️ **27B 的 64K 档是"假可用"**：能启动、`n_ctx` 正确、答案也对，但 prefill 掉 9 倍、decode 掉 3 倍，
-> 而且**不报任何错**。48K 才是可用上限。
+> 2.5 比 2 只大 45 MiB（5.54 → 5.58 GiB），架构与 PTQ1_0 格式不变，**原来的 48K 配置直接可用**，
+> 连旧的 llama.cpp 二进制（PrismML b12128）都不用换。
+> 官方基准进步很大（SWE-bench 60.8 → 75.6、AppWorld 51.2 → 90.5），但那是 **agent 多步任务**口径；
+> 本机单题硬推理实测反而多花约 60% 的 token。
 
 > **读数口径**：上表是**已预热**读数（预热到时钟 92%）。未预热时 GPU 核心时钟只有 ~210 MHz，
 > 数字会明显偏低；要自己标定就跑 `tools\bench-speed.ps1`（口径见风险清单 §6.4）。
@@ -76,8 +78,8 @@
 
 # 2) 下载模型（放 .\models 目录）
 #    9B  : https://hf-mirror.com/prism-ml/Ternary-Bonsai-2-9B-gguf
-#    27B : https://hf-mirror.com/prism-ml/Ternary-Bonsai-2-27B-gguf
-#    9B 用 PQ2_0（2.42 GB）；27B 用 PTQ1_0（5.54 GB，PQ2_0 装不下）
+#    27B : https://hf-mirror.com/prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+#    9B 用 PQ2_0（2.42 GB）；27B 用 PTQ1_0（5.58 GB，PQ2_0 装不下 8GB）
 ```
 
 ### 2. 验证
