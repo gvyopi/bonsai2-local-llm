@@ -180,26 +180,14 @@ $m   = '<项目根目录>\models'
 ```yaml
 bonsai-9b:   baseURL http://127.0.0.1:8080/v1   model bonsai-2-9b   ctx 262144
 bonsai-27b:  baseURL http://127.0.0.1:8081/v1   model bonsai-2-27b  ctx 49152
-rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 ```
 
 `apiKeyEnv` 复用 `OLLAMA_API_KEY`（llama-server 不校验 Authorization）。
 
-> **RWKV 走的是 8083，不是 8082。** 8083 是 `tools\rwkv-think-proxy.js`：RWKV7 的模板把
-> `<think`（故意不闭合）预置进提示词，模型自己补 `>` 才开始推理，llama.cpp 认不出这套格式，
-> 思考会全糊在正文里。代理把 `<think>` 之前的内容改写进 `reasoning_content`，之后才是 `content`，
-> 顺带剥掉开头的 `>` 和结尾的控制标记（`✿`、`<turn_end>`、`</tool_result>`）。`llmctl start rwkv72b` 会自动拉起它，`stop` 会一起关掉；
-> 也可以 `.\llmctl.ps1 proxy start|stop|status` 单独控制。
->
-> 代理还会**补一组止损串**（`</tool_calls>`、`\n### User`、`\n### Assistant`、`✿`）：RWKV 在 `### Assistant`
-> 风格下不会自己收尾，答完会接着编造下一轮对话一直编到 max_tokens；`</tool_calls>` 则让它在写完
-> 第一次工具调用后就停。客户端没传 `stop` 时才注入，传了就不动。
-> 实测 `rwkv_prompt_template=bot` 无效（默认就是 bot），`function_calling` 也没有改善。
->
-> **工具调用**：llama.cpp 会把 RWKV 的 `<tool_calls>` 块解析成原生 tool_calls，但模型不认停止点，
-> 会反复输出同一组调用、还会自己编造 `User: <tool_result>…` 和一个假答案。代理因此做了三件事：
-> 参数一拼成完整 JSON 就立即收尾（并掐断上游）、按 name+arguments 去重且最多保留 4 个、
-> 把正文里自编的 `User:` / `AI:` / `<tool_result>` 之后的内容全部截掉。
+> **RWKV7 不接入 DSH/opencode。** 它是 BASE 模型：走 `/v1/chat/completions` 会输出思维链而不是正文，
+> 工具调用也不可靠（会反复输出同一组调用、自己编造 `User: <tool_result>…`）。它在本机的用途只有
+> novel 项目的纯补全起草（`/v1/completions` + `Bot✿<think` 原生格式 + 温度 ≥1.0）。
+> 为它写的 `rwkv-think-proxy.js` 和模板补丁已经移除。
 
 ### 统一控制台 `llmctl.ps1`
 
@@ -213,7 +201,6 @@ rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 .\llmctl.ps1 stop                 # 停止 llama（-All 连 Ollama 一起停）
 .\llmctl.ps1 log 9b               # 打开日志
 .\llmctl.ps1 ollama start|unload|stop|status
-.\llmctl.ps1 proxy start|stop|status   # RWKV 思考代理（:8083）
 .\llmctl.ps1 rea on|off|status         # DSH 的 REA MCP 开关
 ```
 

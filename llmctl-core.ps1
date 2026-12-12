@@ -309,9 +309,7 @@ function Start-LlmModel {
         if (Test-Endpoint $m.Port) {
             # 记录启动前基线，供 Stop-LlmModel 校验显存是否回落
             if ($gpuPre.Ok) { Save-GpuBaseline -Key $Key -ProcId $p.Id -UsedMiB $gpuPre.Used -TotalMiB $gpuPre.Total }
-            # RWKV 需要配套的思考代理，否则思考会糊在正文里
             $readyMsg = "$($m.Name) 已就绪"
-            if ($Key -eq 'rwkv72b') { $pr = Start-RwkvProxy; $readyMsg += "；" + $pr.Message }
             return [pscustomobject]@{
                 Ok = $true; Code = 0; Message = $readyMsg; Pid = $p.Id; Ctx = $ctx
                 VramBefore = $gpuPre.Used; VramExpect = $expect; Warning = $preWarning
@@ -324,53 +322,6 @@ function Start-LlmModel {
     if (Test-Path -LiteralPath $errLog) { $tail = (Get-Content -LiteralPath $errLog -Tail 8 -Encoding UTF8) -join "`n" }
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
     [pscustomobject]@{ Ok=$false; Code=3; Message="启动超时或失败"; Pid=$null; Detail=$tail }
-}
-
-# ---------------------------------------------------------------- RWKV 思考代理
-# RWKV7 的模板把 `<think` 预先塞进提示词，llama.cpp 认不出，思考全留在 content 里。
-# 代理（tools\rwkv-think-proxy.js）在 8083 上把思考拆进 reasoning_content，DSH/opencode 指 8083。
-
-$script:RwkvProxyScript = Join-Path $RootDir 'tools\rwkv-think-proxy.js'
-$script:RwkvProxyPort   = 8083
-$script:RwkvModelPort   = 8082
-
-function Get-RwkvProxyProcess {
-    @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-      Where-Object { $_.CommandLine -and $_.CommandLine -like '*rwkv-think-proxy.js*' })
-}
-
-function Start-RwkvProxy {
-    $existing = @(Get-RwkvProxyProcess)
-    if ($existing.Count -gt 0) {
-        return [pscustomobject]@{ Ok=$true; Code=0; Message="思考代理 :8083 已在运行 (pid $($existing[0].ProcessId))" }
-    }
-    if (-not (Test-Path -LiteralPath $script:RwkvProxyScript)) {
-        return [pscustomobject]@{ Ok=$false; Code=6; Message="找不到代理脚本: $($script:RwkvProxyScript)" }
-    }
-    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $nodeCmd) { return [pscustomobject]@{ Ok=$false; Code=6; Message='找不到 node.exe，无法启动思考代理' } }
-
-    Start-Process -FilePath $nodeCmd.Source `
-        -ArgumentList @($script:RwkvProxyScript, '--listen', "$($script:RwkvProxyPort)", '--upstream', "http://127.0.0.1:$($script:RwkvModelPort)") `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $LogDir 'proxy.out.log') `
-        -RedirectStandardError (Join-Path $LogDir 'proxy.err.log') | Out-Null
-
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Milliseconds 300
-        try {
-            $null = Invoke-RestMethod "http://127.0.0.1:$($script:RwkvProxyPort)/healthz" -TimeoutSec 1
-            return [pscustomobject]@{ Ok=$true; Code=0; Message="思考代理 :8083 已就绪" }
-        } catch {}
-    }
-    [pscustomobject]@{ Ok=$false; Code=3; Message="思考代理启动超时（见 logs\proxy.err.log）" }
-}
-
-function Stop-RwkvProxy {
-    $procs = @(Get-RwkvProxyProcess)
-    if ($procs.Count -eq 0) { return [pscustomobject]@{ Ok=$true; Code=0; Message='思考代理未运行' } }
-    foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-    [pscustomobject]@{ Ok=$true; Code=0; Message="已停止思考代理（$($procs.Count) 个进程）" }
 }
 
 # ---------------------------------------------------------------- REA MCP 开关状态
@@ -423,9 +374,8 @@ function Stop-LlmModel {
     $procs = @(Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) {
         Remove-GpuBaseline
-        $pr = Stop-RwkvProxy
         return [pscustomobject]@{
-            Ok = $true; Code = 0; Stopped = @(); Message = "没有 llama-server 在运行；$($pr.Message)"
+            Ok = $true; Code = 0; Stopped = @(); Message = "没有 llama-server 在运行"
             Verified = $null; Warning = ''
         }
     }
@@ -473,9 +423,6 @@ function Stop-LlmModel {
         } else { '未记录启动基线' }
         $msg += "（显存 $beforeText → $after MiB，$tail）"
     }
-
-    $pr = Stop-RwkvProxy
-    if ($pr.Message -and $pr.Message -ne '思考代理未运行') { $msg += "；$($pr.Message)" }
 
     [pscustomobject]@{
         Ok = $true; Code = 0; Stopped = $ids

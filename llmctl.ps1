@@ -251,21 +251,6 @@ function Invoke-Cli {
                 default { Write-Host '用法: .\llmctl.ps1 ollama start|unload|stop|status' -ForegroundColor Red; return 1 }
             }
         }
-        'proxy' {
-            switch (($Target + '').ToLower()) {
-                'start'  { $r = Start-RwkvProxy; Write-Host $r.Message -ForegroundColor $(if($r.Ok){'Green'}else{'Red'}); return $r.Code }
-                'stop'   { $r = Stop-RwkvProxy;  Write-Host $r.Message -ForegroundColor Green; return $r.Code }
-                'status' {
-                    $p = @(Get-RwkvProxyProcess)
-                    Write-Host "  代理进程 :8083 : $(if($p.Count){"运行 pid $($p[0].ProcessId)"}else{'未运行'})"
-                    $ok = $false
-                    try { $null = Invoke-RestMethod 'http://127.0.0.1:8083/healthz' -TimeoutSec 2; $ok = $true } catch {}
-                    Write-Host "  健康检查        : $(if($ok){'通过'}else{'失败'})"
-                    return 0
-                }
-                default { Write-Host '用法: .\llmctl.ps1 proxy start|stop|status' -ForegroundColor Red; return 1 }
-            }
-        }
         'rea' {
             # 转发到 tools\dsh-rea-toggle.ps1：REA 会注入 274 个工具（约 10 万 token），
             # 本地小上下文模型装不下，需要能随手关掉。
@@ -284,7 +269,7 @@ function Invoke-Cli {
         }
         default {
             Write-Host "未知命令: $Command" -ForegroundColor Red
-            Write-Host '可用: status | start | stop | log | ollama | proxy | rea'
+            Write-Host '可用: status | start | stop | log | ollama | rea'
             return 1
         }
     }
