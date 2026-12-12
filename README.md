@@ -188,12 +188,13 @@ rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 > **RWKV 走的是 8083，不是 8082。** 8083 是 `tools\rwkv-think-proxy.js`：RWKV7 的模板把
 > `<think`（故意不闭合）预置进提示词，模型自己补 `>` 才开始推理，llama.cpp 认不出这套格式，
 > 思考会全糊在正文里。代理把 `<think>` 之前的内容改写进 `reasoning_content`，之后才是 `content`，
-> 顺带剥掉开头的 `>` 和结尾的 `✿`。`llmctl start rwkv72b` 会自动拉起它，`stop` 会一起关掉；
+> 顺带剥掉开头的 `>` 和结尾的控制标记（`✿`、`<turn_end>`、`</tool_result>`）。`llmctl start rwkv72b` 会自动拉起它，`stop` 会一起关掉；
 > 也可以 `.\llmctl.ps1 proxy start|stop|status` 单独控制。
 >
-> 代理还会**补一组止损串**（`\n### User`、`\n### Assistant`、`✿`）：RWKV 在 `### Assistant`
-> 风格下不会自己收尾，答完会接着编造下一轮对话一直编到 max_tokens。客户端没传 `stop` 时才注入，
-> 传了就不动。实测 `rwkv_prompt_template=bot` 无效（默认就是 bot）。
+> 代理还会**补一组止损串**（`<turn_end>`、`\n### User`、`\n### Assistant`、`✿`）：RWKV 在 `### Assistant`
+> 风格下不会自己收尾，答完会接着编造下一轮对话一直编到 max_tokens；`<turn_end>` 则是它带工具/多轮
+> 风格下的轮次终止符，llama.cpp 不认。客户端没传 `stop` 时才注入，传了就不动。
+> 实测 `rwkv_prompt_template=bot` 无效（默认就是 bot）。
 
 ### 统一控制台 `llmctl.ps1`
 

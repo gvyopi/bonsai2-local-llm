@@ -27,16 +27,50 @@ const UPSTREAM = new URL(argValue('--upstream', 'http://127.0.0.1:8082'));
 const CLOSE = '</think>';
 const KEEP = CLOSE.length - 1; // 跨块匹配时保留的尾巴长度
 
+// 正文里要剥掉的控制标记。RWKV 在 bot 风格用 ✿ 收尾，在带工具/多轮的风格下
+// 会吐 <turn_end> 和 </tool_result>，这些都不该出现在给用户看的正文里。
+const CONTENT_MARKERS = ['<turn_end>', '</turn_end>', '</tool_result>', '✿'];
+
+function stripMarkers(s) {
+  if (typeof s !== 'string') return s;
+  let out = s;
+  for (const m of CONTENT_MARKERS) out = out.split(m).join('');
+  return out;
+}
+
+// 流式切分时，如果缓冲结尾正好是某个标记的前半截，就不能发出去：
+// 只保留固定长度的尾巴没用，会因为标记起始位置更靠前而漏出半截。
+function safeEmitLength(s) {
+  let back = 0;
+  for (const m of CONTENT_MARKERS) {
+    const max = Math.min(m.length - 1, s.length);
+    for (let k = max; k > 0; k--) {
+      if (s.endsWith(m.slice(0, k))) { if (k > back) back = k; break; }
+    }
+  }
+  return s.length - back;
+}
+
 // ---------------------------------------------------------------- 切分状态机
 
 function makeSplitter() {
   let state = 'reasoning'; // reasoning | content
-  let buf = '';
+  let buf = '';            // 思考缓冲
+  let cbuf = '';           // 正文缓冲（为了剥掉被拆到两个 chunk 的标记）
   let sawFirst = false;
+
+  function pushContent(s) {
+    cbuf += s;
+    const cut = safeEmitLength(cbuf);
+    if (cut <= 0) return {};
+    const out = stripMarkers(cbuf.slice(0, cut));
+    cbuf = cbuf.slice(cut);
+    return out ? { content: out } : {};
+  }
 
   return {
     feed(delta) {
-      if (state === 'content') return { content: delta };
+      if (state === 'content') return pushContent(delta);
 
       buf += delta;
       if (!sawFirst && buf.length > 0) {
@@ -51,30 +85,32 @@ function makeSplitter() {
         const rest = buf.slice(i + CLOSE.length);
         state = 'content';
         buf = '';
-        return { reasoning_content: reasoning, content: rest };
+        const r = pushContent(rest);
+        if (reasoning) r.reasoning_content = reasoning;
+        return r;
       }
 
       if (buf.length > KEEP) {
         const out = buf.slice(0, buf.length - KEEP);
         buf = buf.slice(-KEEP);
-        return { reasoning_content: out };
+        return out ? { reasoning_content: out } : {};
       }
       return {};
     },
 
     /** 流结束时把残留冲出去：没等到 </think> 就当正文，避免丢内容 */
     flush() {
-      const rest = buf;
-      buf = '';
-      state = 'content';
-      if (!rest) return null;
-      return { content: rest };
+      if (state === 'reasoning') {
+        const rest = stripMarkers(buf);
+        buf = '';
+        state = 'content';
+        return rest ? { content: rest } : {};
+      }
+      const out = stripMarkers(cbuf);
+      cbuf = '';
+      return out ? { content: out } : {};
     },
   };
-}
-
-function stripGlyph(s) {
-  return typeof s === 'string' ? s.replace(/✿/g, '') : s;
 }
 
 // ---------------------------------------------------------------- SSE 事件改写
@@ -114,7 +150,7 @@ function transformEvent(eventText) {
         delete d.content;
         if (r.reasoning_content) d.reasoning_content = r.reasoning_content;
         if (r.content) {
-          const c = stripGlyph(r.content);
+          const c = stripMarkers(r.content);
           if (c) d.content = c;
         }
         touched = true;
@@ -129,7 +165,12 @@ function flushRemainders() {
   const events = [];
   for (const [index, sp] of splittersByChoice) {
     const r = sp.flush();
-    if (r) events.push('data: ' + JSON.stringify({ choices: [{ index, delta: { content: stripGlyph(r.content) } }] }));
+    if (r) {
+      const ev = { index, delta: {} };
+      if (r.reasoning_content) ev.delta.reasoning_content = r.reasoning_content;
+      if (r.content) ev.delta.content = stripMarkers(r.content);
+      if (Object.keys(ev.delta).length) events.push('data: ' + JSON.stringify({ choices: [ev] }));
+    }
   }
   splittersByChoice.clear();
   return events;
@@ -146,10 +187,10 @@ function transformBody(obj) {
     if (c.startsWith('>')) c = c.slice(1);
     const i = c.indexOf(CLOSE);
     if (i >= 0) {
-      m.reasoning_content = c.slice(0, i);
-      m.content = stripGlyph(c.slice(i + CLOSE.length));
+      m.reasoning_content = stripMarkers(c.slice(0, i));
+      m.content = stripMarkers(c.slice(i + CLOSE.length));
     } else {
-      m.content = stripGlyph(c);
+      m.content = stripMarkers(c);
     }
   }
   return true;
@@ -214,7 +255,8 @@ const server = http.createServer((req, res) => {
     // 客户端没给 stop 时补一组止损串；`✿` 是 bot 风格的轮次终止符。
     let forwardBody = body;
     if (parsed && (!Array.isArray(parsed.stop) || parsed.stop.length === 0)) {
-      parsed.stop = ['\n### User', '\n### Assistant', '✿'];
+      // <turn_end> 是 RWKV 在带工具/多轮风格下的轮次终止符，llama.cpp 不会自己停
+      parsed.stop = ['<turn_end>', '\n### User', '\n### Assistant', '✿'];
       forwardBody = Buffer.from(JSON.stringify(parsed), 'utf8');
     }
 
