@@ -85,12 +85,19 @@ function Render-Status {
     $olCtx = if ($Models.ContainsKey('qwen3')) { "$([math]::Round($Models['qwen3'].Ctx/1024))K" } else { '—' }
     Write-Host ("{0,-12} :{1,-6} {2,-6} {3}" -f '—', $ol.Port, $olCtx, $loadedText)
     Write-Host ''
+    $rea = Get-ReaMcpState
+    $reaText = if ($rea.Enabled -eq $true) { '已启用（274 个工具 ≈ 10 万 token，仅 9B/大模型装得下）' }
+               elseif ($rea.Enabled -eq $false) { '已关闭（本地小上下文模型可正常对话）' }
+               elseif ($rea.Configured) { '已配置但未加标记' }
+               else { '未配置' }
+    $reaColor = if ($rea.Enabled -eq $true) { 'DarkYellow' } else { 'DarkGray' }
+    Write-Host ("  REA MCP : {0}" -f $reaText) -ForegroundColor $reaColor
     Write-Host '  * 显存为预估峰值；KV 列是 KV 缓存类型（q8_0 = 减半换上下文）' -ForegroundColor DarkGray
     Write-Host ''
 }
 
 function Render-Help {
-    Write-Host '  1-3 启动/切换   s 停止   o 卸载Ollama模型   l 日志   r 刷新   q 退出' -ForegroundColor DarkGray
+    Write-Host '  1-3 启动/切换   s 停止   a 切换REA   o 卸载Ollama模型   l 日志   r 刷新   q 退出' -ForegroundColor DarkGray
 }
 
 function Get-LogPath {
@@ -117,6 +124,12 @@ function Start-Menu {
             '1' { Invoke-Start '9b' }
             '2' { Invoke-Start '27b' }
             '3' { $r = Start-Ollama; Write-Host ("  " + $r.Message) -ForegroundColor $(if($r.Ok){'Green'}else{'Red'}); Start-Sleep 1 }
+            'a' {
+                $st = Get-ReaMcpState
+                $r = Set-ReaMcpEnabled -Enable ($st.Enabled -ne $true)
+                Write-Host ("  " + $r.Message) -ForegroundColor $(if ($r.Ok) { 'Green' } else { 'Red' })
+                Start-Sleep 1
+            }
             's' {
                 $r = Stop-LlmModel
                 Write-Host ("  " + $r.Message) -ForegroundColor $(if($r.Ok){'Green'}else{'Red'})

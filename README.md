@@ -200,7 +200,7 @@ rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 三个旧脚本已合并为一个程序（旧脚本移到 `legacy\` 备查）。
 
 ```powershell
-.\llmctl.ps1                      # 交互菜单
+.\llmctl.ps1                      # 交互菜单（a 切换 REA 开关）
 .\llmctl.ps1 status               # 状态表
 .\llmctl.ps1 start 9b             # 启动（默认 256K）
 .\llmctl.ps1 start 27b -Ctx 32768 # 指定上下文
@@ -229,6 +229,9 @@ DSH 接的 REA MCP 会注入 **274 个工具、约 10 万 token**（`binary_sess
 .\llmctl.ps1 rea status
 .\tools\dsh-rea-toggle.ps1 off   # 等价的独立脚本
 ```
+
+图形控制台底部也有一个 **REA MCP 复选框**（右侧显示「已启用/已关闭」），
+交互菜单里按 **`a`** 同样可以切换；三处调用的是同一个实现。
 
 实现方式：在 `~/.dsh/cordis.patch.yml` 里给 rea-mcp 那段加一对 `# >>> rea-mcp:begin/end`
 标记，关闭时给块内每行加 `#~ ` 前缀（YAML 注释），打开时去掉；关掉后补一行 `[]` 当哨兵，

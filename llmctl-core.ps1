@@ -373,6 +373,51 @@ function Stop-RwkvProxy {
     [pscustomobject]@{ Ok=$true; Code=0; Message="已停止思考代理（$($procs.Count) 个进程）" }
 }
 
+# ---------------------------------------------------------------- REA MCP 开关状态
+# REA 会注入 274 个工具（约 10 万 token），本地小上下文模型装不下。
+# 开关本体在 tools\dsh-rea-toggle.ps1，这里只负责读状态给控制台显示。
+
+function Get-ReaMcpState {
+    $path = Join-Path $HOME '.dsh\cordis.patch.yml'
+    if (-not (Test-Path -LiteralPath $path)) {
+        return [pscustomobject]@{ Configured = $false; Enabled = $null; Path = $path }
+    }
+    $lines = @([System.IO.File]::ReadAllLines($path, [System.Text.Encoding]::UTF8))
+    $begin = -1; $end = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t = $lines[$i].Trim()
+        if ($t -eq '# >>> rea-mcp:begin') { $begin = $i }
+        elseif ($t -eq '# <<< rea-mcp:end') { $end = $i }
+    }
+    if ($begin -ge 0 -and $end -gt $begin) {
+        $enabled = $true
+        for ($i = $begin + 1; $i -lt $end; $i++) {
+            if ([string]::IsNullOrWhiteSpace($lines[$i])) { continue }
+            $enabled = -not $lines[$i].StartsWith('#~ ')
+            break
+        }
+        return [pscustomobject]@{ Configured = $true; Enabled = $enabled; Path = $path }
+    }
+    $has = ((@($lines) -join "`n") -match 'rea-mcp')
+    [pscustomobject]@{ Configured = $has; Enabled = $null; Path = $path }
+}
+
+function Set-ReaMcpEnabled {
+    param([bool]$Enable)
+    $toggle = Join-Path $RootDir 'tools\dsh-rea-toggle.ps1'
+    if (-not (Test-Path -LiteralPath $toggle)) {
+        return [pscustomobject]@{ Ok = $false; Message = "找不到 $toggle" }
+    }
+    $act = if ($Enable) { 'on' } else { 'off' }
+    $p = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $toggle, $act) -Wait -PassThru -WindowStyle Hidden
+    $st = Get-ReaMcpState
+    $label = if ($st.Enabled -eq $true) { '已启用' } elseif ($st.Enabled -eq $false) { '已关闭' } else { '状态未知' }
+    [pscustomobject]@{
+        Ok = ($p.ExitCode -eq 0)
+        Message = if ($p.ExitCode -eq 0) { "REA MCP $label（重启 DSH 生效）" } else { '切换失败，见输出的备份文件' }
+    }
+}
+
 function Stop-LlmModel {
     $gpuPre = Get-GpuMemory
     $procs = @(Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)

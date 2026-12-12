@@ -238,17 +238,54 @@ function Start-LlmGui {
     # 底部区域跟随卡片数量下移。注意 $top 是未缩放的 DIP 值，这里必须先 S() 再参与像素坐标
     $footerY = (S $top) + (S 4)
     $script:FooterDivY = (S $top) - (S 8)
-    $form.ClientSize = New-Object System.Drawing.Size((S 660), ($footerY + (S 64)))
 
-    $lblAt   = Add-Label '等待后台…' (S 18) $footerY (S 200) (S 22) $C.Sub $fSmall
+    # REA MCP 开关：它决定 DSH 首次请求注入 141K 还是约 41K token
+    $chkRea = New-Object System.Windows.Forms.CheckBox
+    $chkRea.Text = 'REA MCP（274 个工具 ≈ 10 万 token，重启 DSH 生效）'
+    $chkRea.Location = New-Object System.Drawing.Point((S 18), $footerY)
+    $chkRea.Size = New-Object System.Drawing.Size((S 430), (S 24))
+    $form.Controls.Add($chkRea)
+    $script:ChkRea = $chkRea
+    $lblRea = Add-Label '' (S 456) $footerY (S 184) (S 22) $C.Sub $fSmall 'MiddleRight'
+    $script:LblRea = $lblRea
+
+    $row2 = $footerY + (S 32)
+    $form.ClientSize = New-Object System.Drawing.Size((S 660), ($row2 + (S 64)))
+
+    $lblAt   = Add-Label '等待后台…' (S 18) $row2 (S 200) (S 22) $C.Sub $fSmall
     $chkAuto = New-Object System.Windows.Forms.CheckBox
     $chkAuto.Text = '自动刷新'; $chkAuto.Checked = $true
-    $chkAuto.Location = New-Object System.Drawing.Point((S 226), ($footerY - (S 3)))
+    $chkAuto.Location = New-Object System.Drawing.Point((S 226), ($row2 - (S 3)))
     $chkAuto.Size = New-Object System.Drawing.Size((S 96), (S 24))
     $form.Controls.Add($chkAuto)
-    $lblMsg  = Add-Label '' (S 330) $footerY (S 180) (S 22) $C.Sub $fSmall 'MiddleRight'
-    $lblIdle = Add-Label '○ 空闲' (S 516) $footerY (S 124) (S 22) $C.Sub $fSmall 'MiddleRight'
+    $lblMsg  = Add-Label '' (S 330) $row2 (S 180) (S 22) $C.Sub $fSmall 'MiddleRight'
+    $lblIdle = Add-Label '○ 空闲' (S 516) $row2 (S 124) (S 22) $C.Sub $fSmall 'MiddleRight'
     $script:LblMsg = $lblMsg
+
+    function Update-ReaUi {
+        $st = Get-ReaMcpState
+        $script:ChkRea.Checked = ($st.Enabled -eq $true)
+        $script:LblRea.Text = if ($st.Enabled -eq $true) { '已启用' }
+                              elseif ($st.Enabled -eq $false) { '已关闭' }
+                              elseif ($st.Configured) { '未加标记' }
+                              else { '未配置' }
+    }
+
+    $chkRea.add_Click({
+        $want = $script:ChkRea.Checked
+        $script:LblRea.Text = '执行中…'
+        $script:ChkRea.Enabled = $false
+        try {
+            $r = Set-ReaMcpEnabled -Enable $want
+            $script:LblRea.Text = if ($r.Ok) { if ($want) { '已启用 · 待重启' } else { '已关闭 · 待重启' } } else { '切换失败' }
+            if ($r.Ok) { $script:LblMsg.Text = $r.Message }
+        } catch {
+            $script:LblRea.Text = '切换失败'
+        } finally {
+            $script:ChkRea.Enabled = $true
+            Update-ReaUi
+        }
+    })
 
     # ---------------------------------------------------------------- 绘制
 
@@ -337,6 +374,8 @@ function Start-LlmGui {
             $lblFree.Text = "余 {0:N1} GB" -f ($st.Gpu.Free / 1024)
             $lblAt.Text   = "上次刷新 " + $st.At
             $script:OllamaOk = [bool]$st.Ollama.ApiOk
+            # 切换进行中时复选框是禁用的，别让自动刷新把「执行中…」覆盖掉
+            if ($script:ChkRea.Enabled) { Update-ReaUi }
 
             $view = @()
             foreach ($mm in @($st.Models)) { $view += [pscustomobject]@{ Key = $mm.Key; State = $mm.State } }
