@@ -64,12 +64,21 @@ $GpuBaselinePath = Join-Path $LogDir '.gpu-baseline.json'
 # ---------------------------------------------------------------- 核心：系统探针
 
 function Get-GpuMemory {
-    $raw = & nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>$null
-    if (-not $raw) { return [pscustomobject]@{ Used = -1; Total = -1; Free = -1; Ok = $false } }
+    # 沙箱/受限环境里可能根本起不了子进程（命名管道被拒），不能让整个控制台因此退出
+    try {
+        $raw = & nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>$null
+    } catch {
+        return [pscustomobject]@{ Used = -1; Total = -1; Free = -1; Ok = $false; Error = $_.Exception.Message }
+    }
+    if (-not $raw) { return [pscustomobject]@{ Used = -1; Total = -1; Free = -1; Ok = $false; Error = $null } }
     $parts = ($raw -split ',')
-    $used = [int]($parts[0] -replace '[^0-9]', '')
-    $tot  = [int]($parts[1] -replace '[^0-9]', '')
-    [pscustomobject]@{ Used = $used; Total = $tot; Free = ($tot - $used); Ok = $true }
+    try {
+        $used = [int]($parts[0] -replace '[^0-9]', '')
+        $tot  = [int]($parts[1] -replace '[^0-9]', '')
+    } catch {
+        return [pscustomobject]@{ Used = -1; Total = -1; Free = -1; Ok = $false; Error = '解析 nvidia-smi 输出失败' }
+    }
+    [pscustomobject]@{ Used = $used; Total = $tot; Free = ($tot - $used); Ok = $true; Error = $null }
 }
 
 # ---------------------------------------------------------------- 显存基线（启动前预检 + 停服回落校验）
@@ -439,7 +448,7 @@ function Stop-OllamaModel {
 
     $names = @()
     foreach ($l in $st.Loaded) {
-        & $OllamaExe stop $l.Name 2>&1 | Out-Null
+        try { & $OllamaExe stop $l.Name 2>&1 | Out-Null } catch { }
         $names += $l.Name
     }
     Start-Sleep -Milliseconds 800

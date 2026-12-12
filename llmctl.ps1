@@ -58,6 +58,7 @@ function Render-Status {
         Write-Host $gpuLine -ForegroundColor Cyan
     } else {
         Write-Host "  本地模型控制台" -ForegroundColor Cyan
+        Write-Host "  （显存信息不可用：nvidia-smi 无法执行，其余功能不受影响）" -ForegroundColor DarkGray
     }
     Write-Host ''
 

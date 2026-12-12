@@ -109,6 +109,8 @@ function Start-LlmGui {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text            = '本地模型控制台'
+    # 坐标已由 S() 手动按 DPI 缩放；交给 WinForms 自动缩放会二次缩放并压掉动态高度
+    $form.AutoScaleMode   = [System.Windows.Forms.AutoScaleMode]::None
     $form.FormBorderStyle = 'FixedSingle'
     $form.MaximizeBox     = $false
     $form.StartPosition   = 'CenterScreen'
@@ -233,14 +235,19 @@ function Start-LlmGui {
         $top += 108
     }
 
-    $lblAt   = Add-Label '等待后台…' (S 18) (S 448) (S 200) (S 22) $C.Sub $fSmall
+    # 底部区域跟随卡片数量下移。注意 $top 是未缩放的 DIP 值，这里必须先 S() 再参与像素坐标
+    $footerY = (S $top) + (S 4)
+    $script:FooterDivY = (S $top) - (S 8)
+    $form.ClientSize = New-Object System.Drawing.Size((S 660), ($footerY + (S 64)))
+
+    $lblAt   = Add-Label '等待后台…' (S 18) $footerY (S 200) (S 22) $C.Sub $fSmall
     $chkAuto = New-Object System.Windows.Forms.CheckBox
     $chkAuto.Text = '自动刷新'; $chkAuto.Checked = $true
-    $chkAuto.Location = New-Object System.Drawing.Point((S 226), (S 445))
+    $chkAuto.Location = New-Object System.Drawing.Point((S 226), ($footerY - (S 3)))
     $chkAuto.Size = New-Object System.Drawing.Size((S 96), (S 24))
     $form.Controls.Add($chkAuto)
-    $lblMsg  = Add-Label '' (S 330) (S 448) (S 180) (S 22) $C.Sub $fSmall 'MiddleRight'
-    $lblIdle = Add-Label '○ 空闲' (S 516) (S 448) (S 124) (S 22) $C.Sub $fSmall 'MiddleRight'
+    $lblMsg  = Add-Label '' (S 330) $footerY (S 180) (S 22) $C.Sub $fSmall 'MiddleRight'
+    $lblIdle = Add-Label '○ 空闲' (S 516) $footerY (S 124) (S 22) $C.Sub $fSmall 'MiddleRight'
     $script:LblMsg = $lblMsg
 
     # ---------------------------------------------------------------- 绘制
@@ -264,7 +271,7 @@ function Start-LlmGui {
 
             $penLine = New-Object System.Drawing.Pen($script:C.Border, 1)
             $gr.DrawLine($penLine, 0, (S 52), $sender.Width, (S 52))
-            $gr.DrawLine($penLine, 0, (S 436), $sender.Width, (S 436))
+            $gr.DrawLine($penLine, 0, $script:FooterDivY, $sender.Width, $script:FooterDivY)
 
             $bw = S 300; $bh = S 16; $bx = S 64; $by = S 64
             $rect = New-Object System.Drawing.RectangleF($bx, $by, $bw, $bh)
