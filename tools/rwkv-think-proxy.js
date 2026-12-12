@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 /**
- * rwkv-think-proxy.js — 把 RWKV7 混在正文里的思考拆到 reasoning_content
+ * rwkv-think-proxy.js — RWKV7 的输出整形代理
  *
- * 背景：RWKV7 G1m 的 chat template 故意写成 `'<think'`（不闭合），模型自己补一个 '>' 才开始
- * 推理，结尾用 '</think>' 收尾，偶尔在正文尾部漏一个 '✿'。llama.cpp 的解析器只认输出里的
- * '<think>'，所以整段思考都留在 content 里。
+ * 背景：RWKV7 G1m 的 chat template 用一套纯文本协议：
+ *   - 模板故意写成 `'<think'`（不闭合），模型自己补一个 '>' 才开始推理，`</think>` 收尾；
+ *   - 带工具时用 `<tool_calls> [...] </tool_calls>` 表达调用，返回结果走 `User: <tool_result>…`。
+ * llama.cpp 两样都不认：思考会糊在正文里，工具调用也不会变成 OpenAI 的 tool_calls。
+ * 更糟的是它不认 `</tool_calls>` 这个停止点，模型会接着把假的工具结果和下一轮对话也编出来。
  *
- * 本代理只做一件事：转发 /v1/chat/completions，把切分规则应用上去。其它路径原样透传。
+ * 本代理做三件事：
+ *   1. 切分   </think> 之前 → reasoning_content，之后 → content；剥掉 '>'、'✿'、<turn_end> 等标记
+ *   2. 翻译   把完整的 <tool_calls> 块转成 OpenAI 的 delta.tool_calls / message.tool_calls
+ *   3. 止损   一看到 </tool_calls> 就收尾并掐断上游，杜绝模型自编工具结果
  *
  * 用法：
  *   node tools\rwkv-think-proxy.js                       # 监听 8083 → 转发 8082
@@ -25,10 +30,12 @@ function argValue(name, def) {
 const LISTEN_PORT = parseInt(argValue('--listen', '8083'), 10);
 const UPSTREAM = new URL(argValue('--upstream', 'http://127.0.0.1:8082'));
 const CLOSE = '</think>';
-const KEEP = CLOSE.length - 1; // 跨块匹配时保留的尾巴长度
+const KEEP = CLOSE.length - 1; // 跨块匹配 </think> 时保留的尾巴长度
 
-// 正文里要剥掉的控制标记。RWKV 在 bot 风格用 ✿ 收尾，在带工具/多轮的风格下
-// 会吐 <turn_end> 和 </tool_result>，这些都不该出现在给用户看的正文里。
+const TOOL_OPEN = '<tool_calls>';
+const TOOL_CLOSE = '</tool_calls>';
+
+// 正文里要剥掉的控制标记。RWKV 在 bot 风格用 ✿ 收尾，带工具/多轮时会吐 <turn_end>、</tool_result>。
 const CONTENT_MARKERS = ['<turn_end>', '</turn_end>', '</tool_result>', '✿'];
 
 function stripMarkers(s) {
@@ -38,8 +45,7 @@ function stripMarkers(s) {
   return out;
 }
 
-// 流式切分时，如果缓冲结尾正好是某个标记的前半截，就不能发出去：
-// 只保留固定长度的尾巴没用，会因为标记起始位置更靠前而漏出半截。
+// 缓冲结尾正好是某个标记的前半截时，不能立刻发出去，否则会漏出半截标记
 function safeEmitLength(s) {
   let back = 0;
   for (const m of CONTENT_MARKERS) {
@@ -51,26 +57,77 @@ function safeEmitLength(s) {
   return s.length - back;
 }
 
+function suffixPrefixLen(s, m) {
+  const max = Math.min(m.length - 1, s.length);
+  for (let k = max; k > 0; k--) {
+    if (s.endsWith(m.slice(0, k))) return k;
+  }
+  return 0;
+}
+
+function isCompleteJson(s) {
+  if (typeof s !== 'string' || !s.trim()) return false;
+  try { JSON.parse(s); return true; } catch { return false; }
+}
+
+// ---------------------------------------------------------------- 工具调用解析
+
+function parseToolCalls(text) {
+  let s = String(text || '').trim();
+  if (!s) return [];
+  let v;
+  try {
+    v = JSON.parse(s);
+  } catch {
+    const m = s.match(/\[[\s\S]*\]/);
+    if (!m) return [];
+    try { v = JSON.parse(m[0]); } catch { return []; }
+  }
+  let arr;
+  if (Array.isArray(v)) arr = v;
+  else if (Array.isArray(v?.tool_calls)) arr = v.tool_calls;
+  else if (v?.function || v?.name) arr = [v];
+  else return [];
+
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < arr.length && out.length < 4; i++) {
+    const c = arr[i] || {};
+    const fn = c.function || c;
+    const name = fn.name || c.name;
+    if (!name) continue;
+    let args = fn.arguments ?? c.arguments ?? {};
+    if (typeof args !== 'string') args = JSON.stringify(args);
+    const key = name + '\u0000' + args;
+    if (seen.has(key)) continue; // 模型常把同一个调用重复写很多遍
+    seen.add(key);
+    out.push({
+      index: out.length,
+      id: c.id || ('call_' + Date.now().toString(36) + out.length),
+      type: 'function',
+      function: { name, arguments: args },
+    });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- 切分状态机
 
 function makeSplitter() {
-  let state = 'reasoning'; // reasoning | content
+  let state = 'reasoning'; // reasoning | content | tool | after
   let buf = '';            // 思考缓冲
-  let cbuf = '';           // 正文缓冲（为了剥掉被拆到两个 chunk 的标记）
+  let cbuf = '';           // 正文缓冲
+  let tbuf = '';           // 工具块缓冲
   let sawFirst = false;
 
-  function pushContent(s) {
-    cbuf += s;
-    const cut = safeEmitLength(cbuf);
-    if (cut <= 0) return {};
-    const out = stripMarkers(cbuf.slice(0, cut));
-    cbuf = cbuf.slice(cut);
-    return out ? { content: out } : {};
-  }
+  const api = {
+    emittedTools: 0,
+    done: false,
 
-  return {
     feed(delta) {
       if (state === 'content') return pushContent(delta);
+      if (state === 'tool') return pushTool(delta);
+      if (state === 'after') return {};
 
       buf += delta;
       if (!sawFirst && buf.length > 0) {
@@ -106,21 +163,75 @@ function makeSplitter() {
         state = 'content';
         return rest ? { content: rest } : {};
       }
-      const out = stripMarkers(cbuf);
-      cbuf = '';
-      return out ? { content: out } : {};
+      if (state === 'content') {
+        const out = stripMarkers(cbuf);
+        cbuf = '';
+        return out ? { content: out } : {};
+      }
+      // tool 模式没等到 </tool_calls>：块不完整，丢掉，别把半个 JSON 当正文
+      return {};
     },
   };
+
+  function pushContent(chunk) {
+    cbuf += chunk;
+
+    // 先看有没有工具块开始
+    const ti = cbuf.indexOf(TOOL_OPEN);
+    if (ti >= 0) {
+      const pre = stripMarkers(cbuf.slice(0, ti));
+      tbuf = cbuf.slice(ti + TOOL_OPEN.length);
+      cbuf = '';
+      state = 'tool';
+      const r = {};
+      if (pre) r.content = pre;
+      // 同一个 chunk 里可能已经带了整段工具块
+      Object.assign(r, pushTool(''));
+      return r;
+    }
+
+    // 正常增量发送；尾巴要避开「可能是 TOOL_OPEN 前缀」的部分
+    let cut = safeEmitLength(cbuf);
+    const hold = suffixPrefixLen(cbuf, TOOL_OPEN);
+    if (hold > 0) cut = Math.min(cut, cbuf.length - hold);
+    if (cut <= 0) return {};
+
+    const out = stripMarkers(cbuf.slice(0, cut));
+    cbuf = cbuf.slice(cut);
+    return out ? { content: out } : {};
+  }
+
+  function pushTool(chunk) {
+    tbuf += chunk;
+    const ci = tbuf.indexOf(TOOL_CLOSE);
+    if (ci < 0) return {};
+
+    const inner = tbuf.slice(0, ci);
+    tbuf = '';
+    state = 'after';
+    api.done = true;
+
+    const calls = parseToolCalls(inner);
+    if (!calls.length) return {};
+    api.emittedTools = calls.length;
+    return { tool_calls: calls };
+  }
+
+  return api;
 }
 
 // ---------------------------------------------------------------- SSE 事件改写
 
 const splittersByChoice = new Map();
+const nativeArgBuf = new Map(); // 原生 tool_calls 的参数分片累积
+let lastId = null;
+let lastModel = null;
 
 function transformEvent(eventText) {
   const lines = eventText.split('\n');
   const out = [];
   let touched = false;
+  let toolDone = false;
 
   for (const line of lines) {
     if (!line.startsWith('data:')) {
@@ -139,8 +250,25 @@ function transformEvent(eventText) {
       out.push(line);
       continue;
     }
+    if (obj.id) lastId = obj.id;
+    if (obj.model) lastModel = obj.model;
+
     if (Array.isArray(obj.choices)) {
       for (const ch of obj.choices) {
+        // llama.cpp 会自己把 <tool_calls> 解析成原生 tool_calls 分片。
+        // 模型不认停止点，会反复输出同一组调用直到 max_tokens，
+        // 所以一旦参数拼成完整 JSON，就认为这一次调用结束了。
+        if (ch.delta && Array.isArray(ch.delta.tool_calls)) {
+          for (const tc of ch.delta.tool_calls) {
+            const idx = tc.index ?? 0;
+            const frag = tc.function && tc.function.arguments;
+            if (typeof frag === 'string') {
+              const acc = (nativeArgBuf.get(idx) || '') + frag;
+              nativeArgBuf.set(idx, acc);
+              if (isCompleteJson(acc)) toolDone = true;
+            }
+          }
+        }
         const d = ch.delta;
         if (!d || typeof d.content !== 'string' || d.content.length === 0) continue;
         const key = ch.index || 0;
@@ -153,38 +281,103 @@ function transformEvent(eventText) {
           const c = stripMarkers(r.content);
           if (c) d.content = c;
         }
+        if (r.tool_calls) {
+          d.tool_calls = r.tool_calls;
+          toolDone = true;
+        }
+        if (sp.done) toolDone = true;
         touched = true;
       }
     }
     out.push('data: ' + JSON.stringify(obj));
   }
-  return { text: out.join('\n'), touched };
+  return { text: out.join('\n'), touched, toolDone };
 }
 
 function flushRemainders() {
   const events = [];
   for (const [index, sp] of splittersByChoice) {
     const r = sp.flush();
-    if (r) {
-      const ev = { index, delta: {} };
-      if (r.reasoning_content) ev.delta.reasoning_content = r.reasoning_content;
-      if (r.content) ev.delta.content = stripMarkers(r.content);
-      if (Object.keys(ev.delta).length) events.push('data: ' + JSON.stringify({ choices: [ev] }));
+    if (r && (r.content || r.reasoning_content)) {
+      const delta = {};
+      if (r.reasoning_content) delta.reasoning_content = r.reasoning_content;
+      if (r.content) delta.content = stripMarkers(r.content);
+      events.push('data: ' + JSON.stringify({ choices: [{ index, delta }] }));
     }
   }
   splittersByChoice.clear();
   return events;
 }
 
+function finishChunk() {
+  return 'data: ' + JSON.stringify({
+    id: lastId || 'chatcmpl-rwkv',
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model: lastModel || 'rwkv',
+    choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+  }) + '\n\n';
+}
+
 // ---------------------------------------------------------------- 非流式改写
+
+const TOOL_BLOCK_RE = /<tool_calls>([\s\S]*?)<\/tool_calls>/i;
 
 function transformBody(obj) {
   if (!obj || !Array.isArray(obj.choices)) return false;
   for (const ch of obj.choices) {
     const m = ch.message;
     if (!m || typeof m.content !== 'string') continue;
+
+    // 上游已给出原生 tool_calls：只保留参数能解析成 JSON 的、去重后最多 4 个
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const valid = [];
+      for (const tc of m.tool_calls) {
+        const args = tc.function && tc.function.arguments;
+        if (!isCompleteJson(args)) continue;
+        if (valid.some((v) => v.function.name === tc.function.name && v.function.arguments === args)) continue;
+        valid.push({ id: tc.id, type: tc.type || 'function', function: { name: tc.function.name, arguments: args } });
+        if (valid.length >= 4) break;
+      }
+      if (valid.length) {
+        m.tool_calls = valid;
+        ch.finish_reason = 'tool_calls';
+        // 模型会在调用之后自编 "User: <tool_result>…" 和下一轮回答，截掉
+        let c = m.content;
+        if (c.startsWith('>')) c = c.slice(1);
+        const cut = c.search(/(?:^|\n)\s*(?:User:|AI:|<tool_result>)/);
+        if (cut >= 0) c = c.slice(0, cut);
+        const i = c.indexOf(CLOSE);
+        if (i >= 0) {
+          m.reasoning_content = stripMarkers(c.slice(0, i));
+          m.content = stripMarkers(c.slice(i + CLOSE.length)).trim();
+        } else {
+          m.content = stripMarkers(c).trim();
+        }
+      } else {
+        delete m.tool_calls;
+      }
+      continue;
+    }
+
     let c = m.content;
     if (c.startsWith('>')) c = c.slice(1);
+
+    // 先摘出工具块，避免它被当成正文
+    const tm = c.match(TOOL_BLOCK_RE);
+    if (tm) {
+      const calls = parseToolCalls(tm[1]);
+      c = c.slice(0, tm.index); // 块之后的内容是模型自己编的，直接丢掉
+      if (calls.length) {
+        // message.tool_calls 不带 index（index 只用于流式 delta）
+        m.tool_calls = calls.map((c) => {
+          const o = { id: c.id, type: c.type, function: c.function };
+          return o;
+        });
+        ch.finish_reason = 'tool_calls';
+      }
+    }
+
     const i = c.indexOf(CLOSE);
     if (i >= 0) {
       m.reasoning_content = stripMarkers(c.slice(0, i));
@@ -250,13 +443,13 @@ const server = http.createServer((req, res) => {
     try { parsed = JSON.parse(body.toString('utf8')); } catch { return proxyPlain(req, res, body); }
     const wantsStream = parsed && parsed.stream === true;
 
-    // RWKV 在 `### Assistant` 风格下不会自己收尾：答完会接着编造下一轮对话
-    // （`### User ... ### Assistant ...`），一直编到 max_tokens。
-    // 客户端没给 stop 时补一组止损串；`✿` 是 bot 风格的轮次终止符。
+    // RWKV 在 `### Assistant` 风格下不会自己收尾：答完会接着编造下一轮对话，
+    // 一直编到 max_tokens。客户端没给 stop 时补一组止损串。
     let forwardBody = body;
     if (parsed && (!Array.isArray(parsed.stop) || parsed.stop.length === 0)) {
-      // <turn_end> 是 RWKV 在带工具/多轮风格下的轮次终止符，llama.cpp 不会自己停
-      parsed.stop = ['<turn_end>', '\n### User', '\n### Assistant', '✿'];
+      // </tool_calls>：模型写完一次调用就该停，否则会反复输出同一组调用直到 max_tokens；
+      // <turn_end> / ✿ / ###：多轮与 bot 风格下的轮次终止符。
+      parsed.stop = ['</tool_calls>', '\n### User', '\n### Assistant', '✿'];
       forwardBody = Buffer.from(JSON.stringify(parsed), 'utf8');
     }
 
@@ -309,10 +502,27 @@ const server = http.createServer((req, res) => {
         'x-accel-buffering': 'no',
       });
       splittersByChoice.clear();
+      nativeArgBuf.clear();
 
       const dec = new StringDecoder('utf8');
       let pending = '';
       let anySplit = false;
+      let finished = false;
+      let toolUsed = false;
+
+      const finishNow = () => {
+        if (finished) return;
+        finished = true;
+        for (const e of flushRemainders()) res.write(e + '\n\n');
+        if (toolUsed) {
+          res.write(finishChunk());
+          res.write('data: [DONE]\n\n');
+          console.log(`[stream] ${res.statusCode} ${Date.now() - started}ms tools=yes split=${anySplit}`);
+        }
+        res.end();
+        // 工具调用已经完整，上游继续生成的只会是编造的内容，直接掐断
+        if (toolUsed) up.destroy();
+      };
 
       upRes.on('data', (chunk) => {
         pending += dec.write(chunk);
@@ -322,19 +532,25 @@ const server = http.createServer((req, res) => {
           pending = pending.slice(idx + 2);
           const r = transformEvent(evt);
           if (r.touched) anySplit = true;
+          if (r.toolDone) toolUsed = true;
           res.write(r.text + '\n\n');
+          if (toolUsed) { finishNow(); return; }
         }
       });
 
       upRes.on('end', () => {
+        if (finished) return;
         pending += dec.end();
-        if (pending.trim()) res.write(transformEvent(pending).text + '\n\n');
-        for (const e of flushRemainders()) res.write(e + '\n\n');
-        res.end();
-        console.log(`[stream] ${res.statusCode} ${Date.now() - started}ms split=${anySplit}`);
+        if (pending.trim()) {
+          const r = transformEvent(pending);
+          if (r.toolDone) toolUsed = true;
+          res.write(r.text + '\n\n');
+        }
+        finishNow();
+        console.log(`[stream] ${res.statusCode} ${Date.now() - started}ms split=${anySplit}${toolUsed ? ' tools=yes' : ''}`);
       });
 
-      upRes.on('error', () => { try { res.end(); } catch {} });
+      upRes.on('error', () => { try { finishNow(); } catch {} });
     });
 
     up.on('error', (e) => {

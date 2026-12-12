@@ -191,10 +191,15 @@ rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 > 顺带剥掉开头的 `>` 和结尾的控制标记（`✿`、`<turn_end>`、`</tool_result>`）。`llmctl start rwkv72b` 会自动拉起它，`stop` 会一起关掉；
 > 也可以 `.\llmctl.ps1 proxy start|stop|status` 单独控制。
 >
-> 代理还会**补一组止损串**（`<turn_end>`、`\n### User`、`\n### Assistant`、`✿`）：RWKV 在 `### Assistant`
-> 风格下不会自己收尾，答完会接着编造下一轮对话一直编到 max_tokens；`<turn_end>` 则是它带工具/多轮
-> 风格下的轮次终止符，llama.cpp 不认。客户端没传 `stop` 时才注入，传了就不动。
-> 实测 `rwkv_prompt_template=bot` 无效（默认就是 bot）。
+> 代理还会**补一组止损串**（`</tool_calls>`、`\n### User`、`\n### Assistant`、`✿`）：RWKV 在 `### Assistant`
+> 风格下不会自己收尾，答完会接着编造下一轮对话一直编到 max_tokens；`</tool_calls>` 则让它在写完
+> 第一次工具调用后就停。客户端没传 `stop` 时才注入，传了就不动。
+> 实测 `rwkv_prompt_template=bot` 无效（默认就是 bot），`function_calling` 也没有改善。
+>
+> **工具调用**：llama.cpp 会把 RWKV 的 `<tool_calls>` 块解析成原生 tool_calls，但模型不认停止点，
+> 会反复输出同一组调用、还会自己编造 `User: <tool_result>…` 和一个假答案。代理因此做了三件事：
+> 参数一拼成完整 JSON 就立即收尾（并掐断上游）、按 name+arguments 去重且最多保留 4 个、
+> 把正文里自编的 `User:` / `AI:` / `<tool_result>` 之后的内容全部截掉。
 
 ### 统一控制台 `llmctl.ps1`
 
