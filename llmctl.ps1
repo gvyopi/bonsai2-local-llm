@@ -253,9 +253,25 @@ function Invoke-Cli {
                 default { Write-Host '用法: .\llmctl.ps1 proxy start|stop|status' -ForegroundColor Red; return 1 }
             }
         }
+        'rea' {
+            # 转发到 tools\dsh-rea-toggle.ps1：REA 会注入 274 个工具（约 10 万 token），
+            # 本地小上下文模型装不下，需要能随手关掉。
+            $act = ($Target + '').ToLower()
+            if ($act -notin @('on', 'off', 'status')) {
+                Write-Host '用法: .\llmctl.ps1 rea on|off|status' -ForegroundColor Red
+                return 1
+            }
+            $toggle = Join-Path $PSScriptRoot 'tools\dsh-rea-toggle.ps1'
+            if (-not (Test-Path -LiteralPath $toggle)) {
+                Write-Host "找不到 $toggle" -ForegroundColor Red
+                return 1
+            }
+            $p = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $toggle, $act) -Wait -PassThru -NoNewWindow
+            return $p.ExitCode
+        }
         default {
             Write-Host "未知命令: $Command" -ForegroundColor Red
-            Write-Host '可用: status | start | stop | log | ollama | proxy'
+            Write-Host '可用: status | start | stop | log | ollama | proxy | rea'
             return 1
         }
     }

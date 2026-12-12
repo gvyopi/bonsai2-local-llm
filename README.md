@@ -207,7 +207,32 @@ rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 .\llmctl.ps1 stop                 # 停止 llama（-All 连 Ollama 一起停）
 .\llmctl.ps1 log 9b               # 打开日志
 .\llmctl.ps1 ollama start|unload|stop|status
+.\llmctl.ps1 proxy start|stop|status   # RWKV 思考代理（:8083）
+.\llmctl.ps1 rea on|off|status         # DSH 的 REA MCP 开关
 ```
+
+### REA MCP 开关（本地小上下文的救命开关）
+
+DSH 接的 REA MCP 会注入 **274 个工具、约 10 万 token**（`binary_session` 一个就 16K），
+叠加 DSH 本体工具后首次请求约 **141K token**。后果：
+
+| 模型 | 上下文 | 能不能装下 141K |
+|---|---:|---|
+| Bonsai 9B | 262,144 | ✅ |
+| Bonsai 2.5 27B | 49,152 | ❌ |
+| RWKV7 G1m | 65,536 | ❌ |
+| qwen3:8b-16k | 16,384 | ❌ |
+
+```powershell
+.\llmctl.ps1 rea off     # 注释掉 rea-mcp，重启 DSH 后注入降到约 41K
+.\llmctl.ps1 rea on      # 恢复
+.\llmctl.ps1 rea status
+.\tools\dsh-rea-toggle.ps1 off   # 等价的独立脚本
+```
+
+实现方式：在 `~/.dsh/cordis.patch.yml` 里给 rea-mcp 那段加一对 `# >>> rea-mcp:begin/end`
+标记，关闭时给块内每行加 `#~ ` 前缀（YAML 注释），打开时去掉；关掉后补一行 `[]` 当哨兵，
+避免整份 patch 被解析成 `null`。每次改动都留 `.bak-时间戳` 备份，并做 YAML 回验。
 
 返回码：`0` 成功 / `1` 参数错 / `2` 端口冲突 / `3` 启动超时 / `4` 文件缺失 / `5` 已有模型在跑 / `6` 停止不彻底。
 
