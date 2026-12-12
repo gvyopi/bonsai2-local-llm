@@ -209,10 +209,19 @@ const server = http.createServer((req, res) => {
     try { parsed = JSON.parse(body.toString('utf8')); } catch { return proxyPlain(req, res, body); }
     const wantsStream = parsed && parsed.stream === true;
 
+    // RWKV 在 `### Assistant` 风格下不会自己收尾：答完会接着编造下一轮对话
+    // （`### User ... ### Assistant ...`），一直编到 max_tokens。
+    // 客户端没给 stop 时补一组止损串；`✿` 是 bot 风格的轮次终止符。
+    let forwardBody = body;
+    if (parsed && (!Array.isArray(parsed.stop) || parsed.stop.length === 0)) {
+      parsed.stop = ['\n### User', '\n### Assistant', '✿'];
+      forwardBody = Buffer.from(JSON.stringify(parsed), 'utf8');
+    }
+
     const headers = { ...req.headers };
     delete headers.host;
     delete headers['accept-encoding']; // SSE 不能被 gzip 包住
-    headers['content-length'] = Buffer.byteLength(body);
+    headers['content-length'] = Buffer.byteLength(forwardBody);
 
     const up = http.request({
       protocol: UPSTREAM.protocol,
@@ -291,7 +300,7 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ error: { message: 'upstream unreachable: ' + e.message } }));
     });
     res.on('close', () => up.destroy());
-    up.write(body);
+    up.write(forwardBody);
     up.end();
   });
 });
