@@ -180,9 +180,16 @@ $m   = '<项目根目录>\models'
 ```yaml
 bonsai-9b:   baseURL http://127.0.0.1:8080/v1   model bonsai-2-9b   ctx 262144
 bonsai-27b:  baseURL http://127.0.0.1:8081/v1   model bonsai-2-27b  ctx 49152
+rwkv7:       baseURL http://127.0.0.1:8083/v1   model rwkv7-g1m-7.2b ctx 65536
 ```
 
 `apiKeyEnv` 复用 `OLLAMA_API_KEY`（llama-server 不校验 Authorization）。
+
+> **RWKV 走的是 8083，不是 8082。** 8083 是 `tools\rwkv-think-proxy.js`：RWKV7 的模板把
+> `<think`（故意不闭合）预置进提示词，模型自己补 `>` 才开始推理，llama.cpp 认不出这套格式，
+> 思考会全糊在正文里。代理把 `<think>` 之前的内容改写进 `reasoning_content`，之后才是 `content`，
+> 顺带剥掉开头的 `>` 和结尾的 `✿`。`llmctl start rwkv72b` 会自动拉起它，`stop` 会一起关掉；
+> 也可以 `.\llmctl.ps1 proxy start|stop|status` 单独控制。
 
 ### 统一控制台 `llmctl.ps1`
 

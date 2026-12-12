@@ -238,9 +238,24 @@ function Invoke-Cli {
                 default { Write-Host '用法: .\llmctl.ps1 ollama start|unload|stop|status' -ForegroundColor Red; return 1 }
             }
         }
+        'proxy' {
+            switch (($Target + '').ToLower()) {
+                'start'  { $r = Start-RwkvProxy; Write-Host $r.Message -ForegroundColor $(if($r.Ok){'Green'}else{'Red'}); return $r.Code }
+                'stop'   { $r = Stop-RwkvProxy;  Write-Host $r.Message -ForegroundColor Green; return $r.Code }
+                'status' {
+                    $p = @(Get-RwkvProxyProcess)
+                    Write-Host "  代理进程 :8083 : $(if($p.Count){"运行 pid $($p[0].ProcessId)"}else{'未运行'})"
+                    $ok = $false
+                    try { $null = Invoke-RestMethod 'http://127.0.0.1:8083/healthz' -TimeoutSec 2; $ok = $true } catch {}
+                    Write-Host "  健康检查        : $(if($ok){'通过'}else{'失败'})"
+                    return 0
+                }
+                default { Write-Host '用法: .\llmctl.ps1 proxy start|stop|status' -ForegroundColor Red; return 1 }
+            }
+        }
         default {
             Write-Host "未知命令: $Command" -ForegroundColor Red
-            Write-Host '可用: status | start | stop | log | ollama'
+            Write-Host '可用: status | start | stop | log | ollama | proxy'
             return 1
         }
     }
