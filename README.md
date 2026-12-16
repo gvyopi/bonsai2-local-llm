@@ -54,13 +54,19 @@ $m   = '<项目根目录>\models'
 
 ## 采样参数（官方给出，勿用默认）
 
-- **Thinking 模式（默认）**：`temp=1.0, top_p=0.95, top_k=20, min_p=0, presence_penalty=1.0`
+- **Thinking 模式（默认）**：`temp=1.0, top_p=0.95, top_k=20, min_p=0, presence_penalty=0.0（27B）/ 1.0（9B）`
 - **非思考模式**：`temp=0.7, top_p=0.80, top_k=20, min_p=0, presence_penalty=1.5`
+
+models.json 里可以按模型覆盖：`temperature` / `topP` / `topK` / `minP` / `presencePenalty` / `repeatPenalty`（省略时用上面的 thinking 默认）。
+当前配置：9B `minP=0`；27B `minP=0` 且 `presencePenalty=0`（官方 27B 页面明确说它不要 presence penalty）。
 
 两个坑：
 
 1. **它是推理模型，默认会思考很久**。简单问题输出上限至少给 8192 token，否则会在思考中途被截断、拿不到答案。
+   客户端上限：DSH/opencode 的 9B 已提到 **16384**（官方建议 thinking 至少 8192）。
 2. **不要用 greedy 解码**（`temp=0`），思考模式下可能卡死在某个推理循环里。
+3. 非思考模式的采样要客户端按请求传：opencode 的 `none` 变体已带 `temperature 0.7 / top_p 0.8 / presence_penalty 1.5`；
+   DSH 的模型配置没有采样字段，关思考时仍用服务端默认（thinking 采样）。
 
 ## 显卡相关
 

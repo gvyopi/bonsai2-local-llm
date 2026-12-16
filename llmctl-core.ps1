@@ -9,13 +9,18 @@
 $RootDir = $PSScriptRoot
 $ConfigPath = Join-Path $RootDir 'models.json'
 
+# 浮点参数按不变文化格式化成字符串（避免在某些区域设置下把 0.95 写成 0,95）
+function Format-Num([double]$v) {
+    $v.ToString('0.######', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
 $DefaultConfig = [ordered]@{
     app       = Join-Path $RootDir 'app'
     logDir    = Join-Path $RootDir 'logs'
     ollamaExe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
     models    = @(
-        [ordered]@{ key='9b';   kind='llama';  name='Bonsai 2 9B';  file=(Join-Path $RootDir 'models\Ternary-Bonsai-2-9B-PQ2_0.gguf');  alias='bonsai-2-9b';  port=8080;  ctx=262144; maxCtx=262144; vram=6976; kvTypeK='q8_0'; kvTypeV='q8_0' }
-        [ordered]@{ key='27b';  kind='llama';  name='Bonsai 2.5 27B'; file=(Join-Path $RootDir 'models\Ternary-Bonsai-2.5-27B-PTQ1_0.gguf'); alias='bonsai-2-27b'; port=8081;  ctx=49152;  maxCtx=65536;  vram=7540; kvTypeK='q8_0'; kvTypeV='q8_0'; minP=0.0 }
+        [ordered]@{ key='9b';   kind='llama';  name='Bonsai 2 9B';  file=(Join-Path $RootDir 'models\Ternary-Bonsai-2-9B-PQ2_0.gguf');  alias='bonsai-2-9b';  port=8080;  ctx=262144; maxCtx=262144; vram=6976; kvTypeK='q8_0'; kvTypeV='q8_0'; minP=0.0 }
+        [ordered]@{ key='27b';  kind='llama';  name='Bonsai 2.5 27B'; file=(Join-Path $RootDir 'models\Ternary-Bonsai-2.5-27B-PTQ1_0.gguf'); alias='bonsai-2-27b'; port=8081;  ctx=49152;  maxCtx=65536;  vram=7540; kvTypeK='q8_0'; kvTypeV='q8_0'; minP=0.0; presencePenalty=0.0 }
         [ordered]@{ key='qwen3';kind='ollama'; name='qwen3:8b-16k';  file='qwen3:8b-16k';                                            alias='';             port=11434; ctx=16384; maxCtx=16384; vram=6112 }
     )
 }
@@ -52,6 +57,12 @@ foreach ($m in $Config.models) {
         KvTypeV                 = $m.kvTypeV
         # min_p（可选）：Bonsai 2 推荐 0.05，2.5 的 thinking 模式推荐 0.0
         MinP                    = if ($null -ne $m.minP) { [double]$m.minP } else { 0.05 }
+        # 采样参数（可选）：默认是 thinking 模式那一组（官方 Best Practices）
+        Temperature             = if ($null -ne $m.temperature) { [double]$m.temperature } else { 1.0 }
+        TopP                    = if ($null -ne $m.topP) { [double]$m.topP } else { 0.95 }
+        TopK                    = if ($null -ne $m.topK) { [int]$m.topK } else { 20 }
+        PresencePenalty         = if ($null -ne $m.presencePenalty) { [double]$m.presencePenalty } else { 1.0 }
+        RepeatPenalty           = if ($null -ne $m.repeatPenalty) { [double]$m.repeatPenalty } else { 1.0 }
         Tiers = @($m.tiers)
     }
 }
@@ -287,7 +298,7 @@ function Start-LlmModel {
     # 注意：必须用双引号插值。PowerShell 中 -f 优先级高于 +，'a'+'b' -f x 只会格式化最后一段。
     $argLine = "-m `"$($m.File)`" -ngl 99 -fa on -c $ctx -a $($m.Alias) -np 1 -cram 24576 " +
                "--host 127.0.0.1 --port $($m.Port) --no-webui " +
-               "--temp 1.0 --top-p 0.95 --top-k 20 --min-p $($m.MinP) --presence-penalty 1.0 --repeat-penalty 1.0"
+               "--temp $(Format-Num $m.Temperature) --top-p $(Format-Num $m.TopP) --top-k $($m.TopK) --min-p $(Format-Num $m.MinP) --presence-penalty $(Format-Num $m.PresencePenalty) --repeat-penalty $(Format-Num $m.RepeatPenalty)"
 
     # 思考预算：限制思考 token 数，耗尽时由 llama-server 注入收尾提示，避免整包预算耗在思考里
     if ($m.ReasoningBudget -ge 0) { $argLine += " --reasoning-budget $($m.ReasoningBudget)" }
